@@ -736,13 +736,16 @@
     // Hide everything if no analysis state
     if (!status) {
       section.hidden = true;
+      loading.style.display = "none";
+      errorBanner.style.display = "none";
+      results.style.display = "none";
       return;
     }
 
     section.hidden = false;
-    loading.hidden = status !== "analyzing";
-    errorBanner.hidden = status !== "failed";
-    results.hidden = status !== "completed";
+    loading.style.display = status === "analyzing" ? "flex" : "none";
+    errorBanner.style.display = status === "failed" ? "flex" : "none";
+    results.style.display = status === "completed" ? "block" : "none";
 
     if (status === "failed" && stream.analysis_error) {
       errorText.textContent = stream.analysis_error;
