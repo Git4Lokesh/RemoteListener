@@ -8,6 +8,7 @@ A 100% free, locally hosted web app that captures audio from live web broadcasts
 
 - **Python 3.10+**
 - **ffmpeg** installed and on your PATH
+- **Ollama** (optional, for transcript analysis) — [ollama.com](https://ollama.com)
 
 | Platform | Install command |
 |----------|----------------|
@@ -50,6 +51,14 @@ A 100% free, locally hosted web app that captures audio from live web broadcasts
 
    ```bash
    playwright install chromium
+   ```
+
+6. **Install Ollama for transcript analysis** (optional):
+
+   Download from [ollama.com](https://ollama.com), then pull a model:
+
+   ```bash
+   ollama pull llama3.2
    ```
 
 ## Usage
@@ -103,7 +112,9 @@ Then open [http://localhost:8000](http://localhost:8000) in your browser.
 
 4. **Press Pause** — Stops capture. A clickable file path appears on the stream card so you can open the transcript folder directly.
 
-5. **Auto-reconnect** — If a stream drops, the app retries up to 5 times with exponential backoff (2 s → 4 s → 8 s → 16 s → 32 s). Disconnect and reconnect events are logged in the transcript.
+5. **Transcript Analysis** — When you pause a stream, the app automatically sends the session transcript to a local LLM (Ollama) for financial analysis. Results show per-stock sentiment (bullish/bearish/neutral), source type (management guidance vs analyst commentary), rationale, and supporting facts — all displayed in an expandable section on the stream card. Click "Re-analyze" to run again.
+
+6. **Auto-reconnect** — If a stream drops, the app retries up to 5 times with exponential backoff (2 s → 4 s → 8 s → 16 s → 32 s). Disconnect and reconnect events are logged in the transcript.
 
 ## Configuration
 
@@ -118,6 +129,8 @@ All settings live in `config.yaml` at the project root. The file is created with
 | `playwright_timeout_seconds` | integer | 5 – 60 | `15` |
 | `playwright_auto_click_play` | boolean | `true` / `false` | `true` |
 | `streams` | list | 0 – 50 entries | `[]` |
+| `ollama.model` | string | — | `"llama3.2"` |
+| `ollama.endpoint` | string | — | `"http://localhost:11434"` |
 
 - **max_concurrent_streams** — How many streams can be actively listening at the same time.
 - **chunk_duration_seconds** — Duration of each audio chunk (in seconds) sent to the transcriber.
@@ -125,6 +138,8 @@ All settings live in `config.yaml` at the project root. The file is created with
 - **output_base_dir** — Root directory for transcript files.
 - **playwright_timeout_seconds** — How long Playwright waits to discover a stream URL on a page.
 - **playwright_auto_click_play** — Whether Playwright should attempt to click play buttons on the page automatically.
+- **ollama.model** — The Ollama model to use for transcript analysis.
+- **ollama.endpoint** — URL of the Ollama API server.
 - **streams** — List of configured stream sources (managed through the dashboard UI). Each entry has `id`, `brand`, and `url`.
 
 Example:
@@ -165,6 +180,7 @@ RemoteListener/
 ├── config_manager.py         # ConfigManager — config.yaml read/write/validation
 ├── extractor.py              # AudioExtractor ABC, StreamlinkFFmpegExtractor, FallbackExtractor
 ├── playwright_extractor.py   # PlaywrightExtractor — headless browser audio capture
+├── analyzer.py               # OllamaAnalyzer — LLM transcript analysis
 ├── models.py                 # Shared data models (dataclasses, enums, Pydantic)
 ├── config.yaml               # Application configuration (auto-created on first run)
 ├── requirements.txt          # Python dependencies
