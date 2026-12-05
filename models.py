@@ -37,6 +37,71 @@ class StreamSource:
 
 
 @dataclass
+class OllamaConfig:
+    """Ollama LLM configuration for transcript analysis."""
+    model: str = "llama3.2"
+    endpoint: str = "http://localhost:11434"
+
+
+@dataclass
+class EntityAnalysis:
+    """Per-company financial analysis extracted by the LLM."""
+    company_name: str
+    sentiment: str  # "bullish", "bearish", "neutral"
+    source_type: str  # "management_guidance", "analyst_commentary", "unknown"
+    rationale: str
+    supporting_facts: list[str] = field(default_factory=list)
+
+    def to_dict(self):
+        return {
+            "company_name": self.company_name,
+            "sentiment": self.sentiment,
+            "source_type": self.source_type,
+            "rationale": self.rationale,
+            "supporting_facts": self.supporting_facts,
+        }
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(
+            company_name=data.get("company_name", ""),
+            sentiment=data.get("sentiment", "neutral"),
+            source_type=data.get("source_type", "unknown"),
+            rationale=data.get("rationale", ""),
+            supporting_facts=data.get("supporting_facts", []),
+        )
+
+
+@dataclass
+class AnalysisResult:
+    """Complete analysis result for a single session transcript."""
+    analyzed_at: str  # ISO format timestamp
+    model: str
+    entities: list[EntityAnalysis] = field(default_factory=list)
+    session_start: str = ""
+    session_end: str = ""
+
+    def to_dict(self):
+        return {
+            "analyzed_at": self.analyzed_at,
+            "model": self.model,
+            "entities": [e.to_dict() for e in self.entities],
+            "session_start": self.session_start,
+            "session_end": self.session_end,
+        }
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(
+            analyzed_at=data.get("analyzed_at", ""),
+            model=data.get("model", ""),
+            entities=[EntityAnalysis.from_dict(e) for e in data.get("entities", [])],
+            session_start=data.get("session_start", ""),
+            session_end=data.get("session_end", ""),
+        )
+
+
+@dataclass
 class AppConfig:
     """Application-wide configuration loaded from config.yaml."""
     max_concurrent_streams: int = 5
@@ -45,6 +110,7 @@ class AppConfig:
     output_base_dir: str = ""  # Resolved dynamically at runtime
     playwright_timeout_seconds: int = 15
     playwright_auto_click_play: bool = True
+    ollama: OllamaConfig = field(default_factory=OllamaConfig)
     streams: list[StreamSource] = field(default_factory=list)
 
     def __post_init__(self):
@@ -70,6 +136,8 @@ class StreamStatus:
     has_transcript: bool = False
     extractor_type: Optional[str] = None
     daily_file_path: Optional[str] = None
+    analysis_status: Optional[str] = None  # "analyzing", "completed", "failed", None
+    analysis_error: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +167,8 @@ class StreamStatusResponse(BaseModel):
     has_transcript: bool = False
     extractor_type: Optional[str] = None
     daily_file_path: Optional[str] = None
+    analysis_status: Optional[str] = None
+    analysis_error: Optional[str] = None
 
 
 class StartAllResponse(BaseModel):

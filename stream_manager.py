@@ -14,9 +14,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import IO, Optional
 
+from analyzer import OllamaAnalyzer
 from config_manager import ConfigManager
 from extractor import AudioExtractor, FallbackExtractor, StreamlinkFFmpegExtractor
-from models import StreamSource, StreamState, StreamStatus
+from models import AnalysisResult, StreamSource, StreamState, StreamStatus
 from transcriber import Transcriber
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,9 @@ class _StreamContext:
     stop_event: threading.Event = field(default_factory=threading.Event)
     error_message: Optional[str] = None
     reconnect_attempt: Optional[int] = None
+    analysis_status: Optional[str] = None  # "analyzing", "completed", "failed"
+    analysis_error: Optional[str] = None
+    analysis_result: Optional[AnalysisResult] = None
 
 
 # ---------------------------------------------------------------------------
@@ -496,6 +500,10 @@ class StreamManager:
         for stream in config_manager.config.streams:
             self._contexts[stream.id] = _StreamContext()
 
+        # Load any existing analysis results from today for each stream.
+        for stream in config_manager.config.streams:
+            self._load_existing_analysis(stream)
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -546,6 +554,8 @@ class StreamManager:
             has_transcript=has_transcript,
             extractor_type=extractor_type,
             daily_file_path=ctx.session_file_path,
+            analysis_status=ctx.analysis_status,
+            analysis_error=ctx.analysis_error,
         )
 
     def _close_session_file(self, ctx: _StreamContext, brand: str) -> None:
@@ -583,6 +593,11 @@ class StreamManager:
     def _reset_context(self, ctx: _StreamContext) -> None:
         """Reset a context to the idle state after stopping.
 
+        Only resets stream-related fields.  Analysis fields
+        (analysis_status, analysis_result, analysis_error) are preserved
+        so the UI can continue to display analysis progress/results after
+        a stream is paused.
+
         **Must** be called while ``_lock`` is held.
         """
         ctx.state = StreamState.IDLE
@@ -590,6 +605,107 @@ class StreamManager:
         ctx.extractor = None
         ctx.stop_event = None
         ctx.reconnect_attempt = None
+        # NOTE: analysis_status, analysis_result, and analysis_error are
+        # intentionally NOT reset here — they persist after pause.
+
+    def _start_analysis(self, source: StreamSource, ctx: _StreamContext, daily_file_path: str) -> None:
+        """Spawn background thread to analyze the latest session transcript.
+
+        Reads the transcript file, extracts the latest session text, runs
+        the Ollama analyzer, persists the JSON result, and updates the
+        context with the outcome.
+
+        Args:
+            source: The stream source (used for brand name and logging).
+            ctx: The stream's runtime context (analysis fields are updated).
+            daily_file_path: Path to the daily transcript file to analyze.
+        """
+        config = self._config_manager.config
+
+        def _run_analysis():
+            try:
+                # Read the transcript file
+                with open(daily_file_path, "r", encoding="utf-8") as f:
+                    content = f.read()
+
+                # Extract the latest session text
+                session_text = OllamaAnalyzer.extract_latest_session(content)
+                if not session_text.strip():
+                    with self._lock:
+                        ctx.analysis_status = "failed"
+                        ctx.analysis_error = "No transcript text found in session"
+                    return
+
+                # Run the analysis
+                analyzer = OllamaAnalyzer(
+                    model=config.ollama.model,
+                    endpoint=config.ollama.endpoint,
+                )
+                result = analyzer.analyze(session_text)
+
+                # Persist to JSON
+                analysis_path = OllamaAnalyzer.generate_analysis_path(
+                    config.output_base_dir, source.brand, datetime.now()
+                )
+                OllamaAnalyzer.persist_result(result, analysis_path)
+
+                # Update context
+                with self._lock:
+                    ctx.analysis_status = "completed"
+                    ctx.analysis_result = result
+                    ctx.analysis_error = None
+                logger.info("Analysis complete for '%s': %d entities found", source.brand, len(result.entities))
+
+            except ConnectionError as exc:
+                with self._lock:
+                    ctx.analysis_status = "failed"
+                    ctx.analysis_error = str(exc)
+                logger.warning("Analysis failed for '%s': %s", source.brand, exc)
+            except Exception as exc:
+                with self._lock:
+                    ctx.analysis_status = "failed"
+                    ctx.analysis_error = str(exc)
+                logger.error("Analysis error for '%s': %s", source.brand, exc)
+
+        with self._lock:
+            ctx.analysis_status = "analyzing"
+            ctx.analysis_error = None
+
+        thread = threading.Thread(target=_run_analysis, daemon=True, name=f"analysis-{source.id}")
+        thread.start()
+
+    def _load_existing_analysis(self, source: StreamSource) -> None:
+        """Load a previously persisted analysis result for today, if one exists.
+
+        Checks for today's analysis JSON file using
+        :meth:`OllamaAnalyzer.generate_analysis_path`.  If the file exists
+        and can be parsed, the corresponding context is updated with the
+        loaded result and status set to ``"completed"``.
+
+        Called during :meth:`__init__` for each configured stream so that
+        analysis results survive application restarts within the same day.
+
+        Args:
+            source: The stream source to check for an existing analysis.
+        """
+        config = self._config_manager.config
+        analysis_path = OllamaAnalyzer.generate_analysis_path(
+            config.output_base_dir, source.brand, datetime.now()
+        )
+
+        if not os.path.isfile(analysis_path):
+            return
+
+        result = OllamaAnalyzer.load_result(analysis_path)
+        if result is not None:
+            with self._lock:
+                ctx = self._get_context(source.id)
+                ctx.analysis_result = result
+                ctx.analysis_status = "completed"
+            logger.info(
+                "Loaded existing analysis for '%s' (%d entities).",
+                source.brand, len(result.entities),
+            )
 
     # ------------------------------------------------------------------
     # Public interface — individual stream control
@@ -723,7 +839,15 @@ class StreamManager:
         with self._lock:
             self._stop_extractor(ctx, source.brand)
             self._close_session_file(ctx, source.brand)
+
+            # Capture path before reset
+            daily_file_path = ctx.session_file_path
+
             self._reset_context(ctx)
+
+        # Trigger analysis if transcript exists
+        if daily_file_path and os.path.isfile(daily_file_path):
+            self._start_analysis(source, ctx, daily_file_path)
 
         return self._build_status(source, ctx)
 
@@ -874,6 +998,74 @@ class StreamManager:
                     latest_path = fpath
 
         return latest_path
+
+    def get_analysis_result(self, stream_id: str) -> Optional[AnalysisResult]:
+        """Return the analysis result for a stream, or ``None`` if not yet available.
+
+        Args:
+            stream_id: Unique identifier of the stream.
+
+        Returns:
+            The :class:`AnalysisResult` if analysis has completed, otherwise ``None``.
+
+        Raises:
+            KeyError: If *stream_id* is not found in the configuration.
+        """
+        self._config_manager.get_stream(stream_id)  # KeyError if missing
+
+        with self._lock:
+            ctx = self._contexts.get(stream_id)
+            if ctx is None:
+                return None
+            return ctx.analysis_result
+
+    def trigger_reanalysis(self, stream_id: str) -> None:
+        """Re-run analysis on today's transcript for a stream.
+
+        The stream must be idle (not currently listening) and must not
+        already have an analysis in progress.
+
+        Args:
+            stream_id: Unique identifier of the stream.
+
+        Raises:
+            KeyError: If *stream_id* is not found in the configuration.
+            ValueError: If the stream is currently listening or analysis
+                is already in progress.
+            FileNotFoundError: If no daily transcript file exists for today.
+        """
+        source = self._config_manager.get_stream(stream_id)  # KeyError if missing
+
+        with self._lock:
+            ctx = self._get_context(stream_id)
+
+            if ctx.state in (
+                StreamState.LISTENING,
+                StreamState.RECONNECTING,
+                StreamState.CONNECTING,
+            ):
+                raise ValueError(
+                    f"Cannot re-analyze while stream '{source.brand}' is listening"
+                )
+
+            if ctx.analysis_status == "analyzing":
+                raise ValueError(
+                    f"Analysis is already in progress for stream '{source.brand}'"
+                )
+
+        # Find today's daily transcript file.
+        daily_path = generate_daily_path(
+            self._config_manager.config.output_base_dir,
+            source.brand,
+            datetime.now(),
+        )
+
+        if not os.path.isfile(daily_path):
+            raise FileNotFoundError(
+                f"No transcript file found for '{source.brand}' today: {daily_path}"
+            )
+
+        self._start_analysis(source, ctx, daily_path)
 
     # ------------------------------------------------------------------
     # State-change callback (used by StreamWorker)

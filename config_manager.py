@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 import yaml
 
-from models import AppConfig, StreamSource
+from models import AppConfig, OllamaConfig, StreamSource
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +196,7 @@ class ConfigManager:
         pw_auto_click = self._validate_bool_field(
             data, "playwright_auto_click_play", defaults.playwright_auto_click_play
         )
+        ollama = self._validate_ollama_config(data)
         streams = self._validate_streams(data.get("streams"))
 
         return AppConfig(
@@ -205,6 +206,7 @@ class ConfigManager:
             output_base_dir=output_dir,
             playwright_timeout_seconds=pw_timeout,
             playwright_auto_click_play=pw_auto_click,
+            ollama=ollama,
             streams=streams,
         )
 
@@ -270,6 +272,44 @@ class ConfigManager:
             )
             return default
         return val
+
+    def _validate_ollama_config(self, data: dict) -> OllamaConfig:
+        """Validate the 'ollama' section and return an OllamaConfig instance."""
+        section = data.get("ollama", {})
+        if not isinstance(section, dict):
+            logger.warning(
+                "config.yaml: 'ollama' is not a mapping — using defaults"
+            )
+            return OllamaConfig()
+
+        defaults = OllamaConfig()
+
+        # model: non-empty string, default "llama3.2"
+        model = section.get("model")
+        if model is None:
+            model = defaults.model
+        elif not isinstance(model, str) or not model.strip():
+            logger.warning(
+                "config.yaml: 'ollama.model' is empty or not a string — using default"
+            )
+            model = defaults.model
+
+        # endpoint: non-empty string starting with "http", default "http://localhost:11434"
+        endpoint = section.get("endpoint")
+        if endpoint is None:
+            endpoint = defaults.endpoint
+        elif not isinstance(endpoint, str) or not endpoint.strip():
+            logger.warning(
+                "config.yaml: 'ollama.endpoint' is empty or not a string — using default"
+            )
+            endpoint = defaults.endpoint
+        elif not endpoint.strip().startswith("http"):
+            logger.warning(
+                "config.yaml: 'ollama.endpoint' does not start with 'http' — using default"
+            )
+            endpoint = defaults.endpoint
+
+        return OllamaConfig(model=model, endpoint=endpoint)
 
     def _validate_streams(self, raw: object) -> list[StreamSource]:
         """Validate the streams list, excluding invalid entries with logged warnings."""
@@ -381,6 +421,10 @@ class ConfigManager:
             "output_base_dir": config.output_base_dir,
             "playwright_timeout_seconds": config.playwright_timeout_seconds,
             "playwright_auto_click_play": config.playwright_auto_click_play,
+            "ollama": {
+                "model": config.ollama.model,
+                "endpoint": config.ollama.endpoint,
+            },
             "streams": [
                 {"id": s.id, "brand": s.brand, "url": s.url}
                 for s in config.streams

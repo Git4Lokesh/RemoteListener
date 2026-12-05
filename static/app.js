@@ -198,6 +198,13 @@
       cancelEdit(card);
     });
 
+    // Re-analyze buttons (there are two — one in error banner, one in results header)
+    card.querySelectorAll('[data-action="reanalyze"]').forEach(function(btn) {
+        btn.addEventListener("click", function() {
+            reanalyzeStream(id);
+        });
+    });
+
     return card;
   }
 
@@ -329,6 +336,9 @@
       btnDownload.removeAttribute("aria-disabled");
       btnDownload.title = "";
     }
+
+    // Update analysis section
+    updateAnalysisSection(card, stream);
   }
 
   // -------------------------------------------------------------------------
@@ -704,6 +714,119 @@
     var errorEl = card.querySelector('[data-field="error"]');
     errorEl.textContent = message;
     errorEl.hidden = false;
+  }
+
+  // -------------------------------------------------------------------------
+  // Analysis section helpers
+  // -------------------------------------------------------------------------
+
+  /**
+   * Show/hide and update the analysis section on a stream card
+   * based on the stream's analysis_status.
+   */
+  function updateAnalysisSection(card, stream) {
+    var section = card.querySelector('[data-field="analysis-section"]');
+    var loading = card.querySelector('[data-field="analysis-loading"]');
+    var errorBanner = card.querySelector('[data-field="analysis-error-banner"]');
+    var errorText = card.querySelector('[data-field="analysis-error-text"]');
+    var results = card.querySelector('[data-field="analysis-results"]');
+
+    var status = stream.analysis_status;
+
+    // Hide everything if no analysis state
+    if (!status) {
+      section.hidden = true;
+      return;
+    }
+
+    section.hidden = false;
+    loading.hidden = status !== "analyzing";
+    errorBanner.hidden = status !== "failed";
+    results.hidden = status !== "completed";
+
+    if (status === "failed" && stream.analysis_error) {
+      errorText.textContent = stream.analysis_error;
+    }
+
+    // Fetch and render results when completed (only once per analysis)
+    if (status === "completed" && !card.dataset.analysisFetched) {
+      card.dataset.analysisFetched = "true";
+      fetchAnalysis(card, stream.id);
+    }
+
+    // Reset fetch flag when status changes from completed
+    if (status !== "completed") {
+      card.dataset.analysisFetched = "";
+    }
+  }
+
+  /**
+   * Fetch analysis results from the API and render entity cards.
+   */
+  async function fetchAnalysis(card, streamId) {
+    var result = await apiCall("/api/streams/" + streamId + "/analysis");
+    if (!result.ok) return;
+
+    var entities = result.data.entities || [];
+    var container = card.querySelector('[data-field="analysis-entities"]');
+    container.innerHTML = "";
+
+    if (entities.length === 0) {
+      container.innerHTML = '<p style="font-size:0.8125rem;color:#6b7280;">No stock/company insights found in this session.</p>';
+      return;
+    }
+
+    entities.forEach(function(entity) {
+      container.appendChild(renderEntity(entity));
+    });
+  }
+
+  /**
+   * Render a single analysis entity as a DOM element.
+   */
+  function renderEntity(entity) {
+    var card = document.createElement("div");
+    card.className = "entity-card";
+    card.setAttribute("role", "listitem");
+
+    var sentimentClass = "sentiment--" + (entity.sentiment || "neutral");
+    var sourceLabel = (entity.source_type || "unknown").replace("_", " ");
+
+    var html = '<div class="entity-header">' +
+      '<span class="entity-name">' + escapeHtml(entity.company_name) + '</span>' +
+      '<span class="sentiment-badge ' + sentimentClass + '">' + escapeHtml(entity.sentiment || "neutral") + '</span>' +
+      '<span class="source-type">' + escapeHtml(sourceLabel) + '</span>' +
+      '</div>';
+
+    if (entity.rationale) {
+      html += '<p class="entity-rationale">' + escapeHtml(entity.rationale) + '</p>';
+    }
+
+    if (entity.supporting_facts && entity.supporting_facts.length > 0) {
+      html += '<ul class="entity-facts">';
+      entity.supporting_facts.forEach(function(fact) {
+        html += '<li>' + escapeHtml(fact) + '</li>';
+      });
+      html += '</ul>';
+    }
+
+    card.innerHTML = html;
+    return card;
+  }
+
+  /**
+   * Trigger a re-analysis for a stream and refresh the UI.
+   */
+  async function reanalyzeStream(streamId) {
+    var result = await apiCall("/api/streams/" + streamId + "/analyze", { method: "POST" });
+    if (!result.ok) {
+      showCardError(streamId, result.error);
+      return;
+    }
+    // Reset fetch flag so results will be re-fetched
+    var card = streamCardsContainer.querySelector('.stream-card[data-stream-id="' + streamId + '"]');
+    if (card) card.dataset.analysisFetched = "";
+    await fetchStatuses();
   }
 
   // -------------------------------------------------------------------------

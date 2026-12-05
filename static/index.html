@@ -147,6 +147,35 @@
         </div>
       </form>
 
+      <!-- Analysis Section (shown after pause) -->
+      <div class="analysis-section" data-field="analysis-section" hidden>
+        <!-- Loading state -->
+        <div class="analysis-loading" data-field="analysis-loading" hidden>
+          <span class="spinner" aria-hidden="true"></span> Analyzing transcript...
+        </div>
+        
+        <!-- Error state -->
+        <div class="analysis-error-banner" data-field="analysis-error-banner" role="alert" hidden>
+          <span class="analysis-error-text" data-field="analysis-error-text"></span>
+          <button type="button" class="btn-reanalyze" data-action="reanalyze" aria-label="Re-analyze transcript">
+            Re-analyze
+          </button>
+        </div>
+        
+        <!-- Results -->
+        <details class="analysis-results" data-field="analysis-results" open>
+          <summary class="analysis-header">
+            <span>📊 Analysis Results</span>
+            <button type="button" class="btn-reanalyze btn-reanalyze--small" data-action="reanalyze" aria-label="Re-analyze transcript">
+              ↻ Re-analyze
+            </button>
+          </summary>
+          <div class="analysis-entities" data-field="analysis-entities" role="list" aria-label="Stock analysis results">
+            <!-- Entity cards rendered by app.js -->
+          </div>
+        </details>
+      </div>
+
     </article>
   </template>
 

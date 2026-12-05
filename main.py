@@ -71,6 +71,8 @@ def _status_to_response(status) -> dict:
         has_transcript=status.has_transcript,
         extractor_type=status.extractor_type,
         daily_file_path=status.daily_file_path,
+        analysis_status=status.analysis_status,
+        analysis_error=status.analysis_error,
     ).model_dump()
 
 
@@ -300,6 +302,39 @@ async def stop_stream(stream_id: str, request: Request):
     sm: StreamManager = request.app.state.stream_manager
     status = sm.stop_stream(stream_id)
     return _status_to_response(status)
+
+
+# ---------------------------------------------------------------------------
+# API endpoints — analysis
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/streams/{stream_id}/analysis")
+async def get_analysis(stream_id: str, request: Request):
+    """Return the latest analysis result for a stream."""
+    sm: StreamManager = request.app.state.stream_manager
+    result = sm.get_analysis_result(stream_id)
+    if result is not None:
+        return result.to_dict()
+    return JSONResponse(
+        status_code=404, content={"detail": "No analysis available"}
+    )
+
+
+@app.post("/api/streams/{stream_id}/analyze")
+async def trigger_analysis(stream_id: str, request: Request):
+    """Trigger re-analysis of the latest session transcript for a stream."""
+    sm: StreamManager = request.app.state.stream_manager
+    try:
+        sm.trigger_reanalysis(stream_id)
+        return {"detail": "Analysis started"}
+    except ValueError as exc:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+    except FileNotFoundError as exc:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+    except KeyError as exc:
+        detail = exc.args[0] if exc.args else "Stream not found"
+        return JSONResponse(status_code=404, content={"detail": str(detail)})
 
 
 # ---------------------------------------------------------------------------
