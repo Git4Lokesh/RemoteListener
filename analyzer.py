@@ -39,7 +39,7 @@ class OllamaAnalyzer:
 
     def _build_prompt(self, transcript_text: str) -> str:
         """Build the structured extraction prompt."""
-        return f"""Analyze the following financial broadcast transcript. For each stock or company mentioned, extract structured information.
+        return f"""Analyze the following financial broadcast transcript. For each UNIQUE stock or company mentioned, extract ONE consolidated entry with all insights combined.
 
 Return a JSON object with this exact structure:
 {{
@@ -48,14 +48,17 @@ Return a JSON object with this exact structure:
       "company_name": "Company or Stock Name",
       "sentiment": "bullish" or "bearish" or "neutral",
       "source_type": "management_guidance" or "analyst_commentary" or "unknown",
-      "rationale": "Brief explanation of why bullish/bearish/neutral (1-2 sentences)",
-      "supporting_facts": ["Key fact or quote 1", "Key fact or quote 2"]
+      "rationale": "Consolidated summary of all discussion points about this company (2-3 sentences)",
+      "supporting_facts": ["Key fact 1", "Key fact 2", "Key number or quote"]
     }}
   ]
 }}
 
 Rules:
+- IMPORTANT: Each company must appear ONLY ONCE. Merge all mentions of the same company into a single entry.
+- Determine the overall sentiment by weighing all discussion points together
 - Only include companies/stocks that are explicitly discussed with actionable insight
+- Exclude political parties, government bodies, and non-financial entities
 - sentiment must be exactly one of: "bullish", "bearish", "neutral"
 - source_type: use "management_guidance" if the speaker is from the company, "analyst_commentary" if from an analyst/expert, "unknown" if unclear
 - supporting_facts should be specific numbers, quotes, or data points from the transcript
