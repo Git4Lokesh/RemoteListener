@@ -153,8 +153,8 @@ playwright_timeout_seconds: 15
 playwright_auto_click_play: true
 streams:
   - id: "a1b2c3d4"
-    brand: "CNBC"
-    url: "https://www.cnbctv18.com/live-tv/"
+    brand: "MyChannel"
+    url: "https://example.com/live-tv"
 ```
 
 ## Supported Sources
