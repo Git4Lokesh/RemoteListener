@@ -46,7 +46,7 @@ class AnalysisConfig:
     """
     provider: str = "ollama"  # "groq" or "ollama"
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-20b"
     ollama_model: str = "llama3.2"
     ollama_endpoint: str = "http://localhost:11434"
     max_chunk_tokens: int = 3000  # For chunking large transcripts
