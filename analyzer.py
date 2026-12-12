@@ -291,16 +291,29 @@ Respond with ONLY the JSON object, no other text."""
         )
 
         estimated_tokens = len(transcript_text) // CHARS_PER_TOKEN
+        groq_limit = 150000  # Use Groq for transcripts up to 150K tokens
 
-        # Groq has 128K context — can handle most transcripts in one call
-        # Ollama models typically have 4-8K context
-        context_limit = 100000 if self._provider == "groq" else self._config.max_chunk_tokens
-
-        if estimated_tokens <= context_limit:
-            # Single pass — fits in context
+        if self._provider == "groq" and estimated_tokens <= groq_limit:
+            # Short enough for Groq — singl            # Short enough for Groq — singl            # Short enokens, limit %d)", estimated_tokens, groq_limit)
+            entities = self._single_pass(transcript_text)
+        elif self._provider == "groq" and estimated_tokens > groq_limit:
+            # Too large for Groq free tier — fall back to Ollama with chunking
+            logger.info(
+                "Transcript too large for Groq (%d tokens > %d). "
+                "Falling back to Ollama with chunking.",
+                estimated_tokens, groq_limit,
+            )
+            original_provider = self._provider
+            self._provider = "ollama"
+            entities = self._chunk_and_merge(transcript_text)
+            self._provider = original_provider
+        elif estimated_tokens <= self._config.max_chunk_tokens:
+            # Ollama provider — small enough for single pass
+            logger.info("Using Ollama single pass (%d tokens)", estimated_tokens)
             entities = self._single_pass(transcript_text)
         else:
-            # Chunk and merge
+            # Ollama provider — chunk and merge
+            logger.info("Using Ollama chunking (%d tokens, %d per chunk)", estimated_tokens, self._config.max_chunk_tokens)
             entities = self._chunk_and_merge(transcript_text)
 
         result = AnalysisResult(

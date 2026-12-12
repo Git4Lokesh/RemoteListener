@@ -49,7 +49,7 @@ class AnalysisConfig:
     groq_model: str = "openai/gpt-oss-120b"
     ollama_model: str = "llama3.2"
     ollama_endpoint: str = "http://localhost:11434"
-    max_chunk_tokens: int = 3000  # For chunking large transcripts
+    max_chunk_tokens: int = 10000  # For chunking large transcripts
 
 
 @dataclass
