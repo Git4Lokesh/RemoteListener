@@ -637,10 +637,7 @@ class StreamManager:
                     return
 
                 # Run the analysis
-                analyzer = OllamaAnalyzer(
-                    model=config.ollama.model,
-                    endpoint=config.ollama.endpoint,
-                )
+                analyzer = OllamaAnalyzer(config=config.ollama)
                 result = analyzer.analyze(session_text)
 
                 # Persist to JSON

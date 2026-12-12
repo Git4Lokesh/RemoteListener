@@ -1,44 +1,46 @@
-"""Ollama-based financial transcript analyzer.
+"""Financial transcript analyzer with Groq and Ollama support.
 
-Sends transcript text to a local Ollama LLM and extracts structured
-per-company sentiment, source type, rationale, and supporting facts.
+Supports two LLM providers:
+- Groq: Cloud API with 128K context (fast, free tier)
+- Ollama: Local LLM instance (offline, smaller context)
 
-Static helper methods (extract_latest_session, generate_analysis_path,
-persist_result, load_result) are added in task 2.2.
+For large transcripts, uses chunk-and-merge: splits text into chunks,
+analyzes each independently, then consolidates with a second LLM pass.
 """
 
 import json
 import logging
+import math
 import os
 import re
 from datetime import datetime
 from typing import List, Optional
 
-from models import AnalysisResult, EntityAnalysis
+from models import AnalysisConfig, AnalysisResult, EntityAnalysis
 
 logger = logging.getLogger(__name__)
 
 VALID_SENTIMENTS = {"bullish", "bearish", "neutral"}
 VALID_SOURCE_TYPES = {"management_guidance", "analyst_commentary", "unknown"}
 
+# Rough estimate: 1 token ≈ 4 characters
+CHARS_PER_TOKEN = 4
 
-class OllamaAnalyzer:
-    """Calls a local Ollama LLM to analyze financial broadcast transcripts."""
 
-    def __init__(
-        self,
-        model: str = "llama3.2",
-        endpoint: str = "http://localhost:11434",
-    ):
-        self._model = model
-        self._endpoint = endpoint.rstrip("/")
+class TranscriptAnalyzer:
+    """Analyzes financial transcripts using Groq or Ollama LLMs."""
+
+    def __init__(self, config: AnalysisConfig) -> None:
+        self._config = config
+        self._provider = config.provider
 
     # ------------------------------------------------------------------
     # Prompt construction
     # ------------------------------------------------------------------
 
-    def _build_prompt(self, transcript_text: str) -> str:
-        """Build the structured extraction prompt."""
+    @staticmethod
+    def _build_extraction_prompt(transcript_text: str) -> str:
+        """Build the per-chunk extraction prompt."""
         return f"""Analyze the following financial broadcast transcript. For each UNIQUE stock or company mentioned, extract ONE consolidated entry with all insights combined.
 
 Return a JSON object with this exact structure:
@@ -69,22 +71,96 @@ TRANSCRIPT:
 
 Respond with ONLY the JSON object, no other text."""
 
+    @staticmethod
+    def _build_merge_prompt(all_entities_json: str) -> str:
+        """Build the consolidation prompt for merging chunk results."""
+        return f"""You are given multiple analysis results from different segments of a financial broadcast. Each segment was analyzed independently. Your job is to consolidate them into one final analysis.
+
+Rules:
+- Merge entities with the same or similar company name into ONE entry
+- Determine the overall sentiment by weighing all data points together
+- Combine supporting facts (deduplicate)
+- Write a consolidated rationale that covers all discussion points
+- Each company must appear ONLY ONCE in the final output
+- Exclude political parties, government bodies, and non-financial entities
+
+Return a JSON object with this exact structure:
+{{
+  "entities": [
+    {{
+      "company_name": "Company or Stock Name",
+      "sentiment": "bullish" or "bearish" or "neutral",
+      "source_type": "management_guidance" or "analyst_commentary" or "unknown",
+      "rationale": "Consolidated summary (2-3 sentences)",
+      "supporting_facts": ["Key fact 1", "Key fact 2"]
+    }}
+  ]
+}}
+
+RAW ANALYSIS RESULTS FROM ALL SEGMENTS:
+{all_entities_json}
+
+Respond with ONLY the JSON object, no other text."""
+
     # ------------------------------------------------------------------
-    # Ollama HTTP call
+    # LLM calls — Groq and Ollama
     # ------------------------------------------------------------------
 
-    def _call_ollama(self, prompt: str) -> str:
-        """Call the Ollama API and return the raw response text.
+    def _call_llm(self, prompt: str) -> str:
+        """Route to the configured LLM provider."""
+        if self._provider == "groq":
+            return self._call_groq(prompt)
+        return self._call_ollama(prompt)
 
-        Raises:
-            ConnectionError: If Ollama is unreachable or times out.
-            RuntimeError: If Ollama returns an HTTP error.
-        """
+    def _call_groq(self, prompt: str) -> str:
+        """Call Groq cloud API."""
         import httpx
 
-        url = f"{self._endpoint}/api/generate"
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self._config.groq_api_key}",
+            "Content-Type": "application/json",
+        }
         payload = {
-            "model": self._model,
+            "model": self._config.groq_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.1,
+            "response_format": {"type": "json_object"},
+        }
+
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
+            ) as client:
+                response = client.post(url, json=payload, headers=headers)
+                response.raise_for_status()
+                data = response.json()
+                return data["choices"][0]["message"]["content"]
+        except httpx.ConnectError as exc:
+            raise ConnectionError(
+                "Cannot connect to Groq API. Check your internet connection."
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise ConnectionError(
+                "Groq API request timed out."
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 401:
+                raise ConnectionError(
+                    "Invalid Groq API key. Check config.yaml analysis.groq_api_key"
+                ) from exc
+            raise RuntimeError(
+                f"Groq API error ({exc.response.status_code}): {exc.response.text[:200]}"
+            ) from exc
+
+    def _call_ollama(self, prompt: str) -> str:
+        """Call local Ollama API."""
+        import httpx
+
+        endpoint = self._config.ollama_endpoint.rstrip("/")
+        url = f"{endpoint}/api/generate"
+        payload = {
+            "model": self._config.ollama_model,
             "prompt": prompt,
             "format": "json",
             "stream": False,
@@ -92,9 +168,7 @@ Respond with ONLY the JSON object, no other text."""
 
         try:
             with httpx.Client(
-                timeout=httpx.Timeout(
-                    connect=10.0, read=120.0, write=10.0, pool=10.0
-                )
+                timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
             ) as client:
                 response = client.post(url, json=payload)
                 response.raise_for_status()
@@ -102,8 +176,8 @@ Respond with ONLY the JSON object, no other text."""
                 return data.get("response", "")
         except httpx.ConnectError as exc:
             raise ConnectionError(
-                f"Cannot connect to Ollama at {self._endpoint}. "
-                f"Is Ollama running? Start it with: ollama serve"
+                f"Cannot connect to Ollama at {endpoint}. "
+                "Is Ollama running? Start it with: ollama serve"
             ) from exc
         except httpx.TimeoutException as exc:
             raise ConnectionError(
@@ -121,63 +195,34 @@ Respond with ONLY the JSON object, no other text."""
     # ------------------------------------------------------------------
 
     def parse_response(self, raw_response: str) -> List[EntityAnalysis]:
-        """Parse the raw JSON string from Ollama into EntityAnalysis objects.
-
-        Invalid or malformed entries are logged and skipped so that a
-        partially-valid response still returns usable results.
-
-        Args:
-            raw_response: JSON string returned by Ollama.
-
-        Returns:
-            List of validated EntityAnalysis instances.
-
-        Raises:
-            RuntimeError: If the response is not valid JSON at all.
-        """
+        """Parse JSON response into EntityAnalysis objects."""
         try:
             data = json.loads(raw_response)
         except json.JSONDecodeError as exc:
-            logger.error("Ollama response is not valid JSON: %s", exc)
+            logger.error("LLM response is not valid JSON: %s", exc)
             raise RuntimeError(
-                f"Failed to parse Ollama response as JSON: {exc}"
+                f"Failed to parse LLM response as JSON: {exc}"
             ) from exc
 
         raw_entities = data.get("entities", [])
         if not isinstance(raw_entities, list):
-            logger.warning(
-                "Expected 'entities' to be a list, got %s — returning empty",
-                type(raw_entities).__name__,
-            )
             return []
 
         entities: List[EntityAnalysis] = []
         for idx, entry in enumerate(raw_entities):
             if not isinstance(entry, dict):
-                logger.warning("Skipping non-dict entity at index %d", idx)
                 continue
 
             company_name = str(entry.get("company_name", "")).strip()
-            if not company_name:
-                logger.warning("Skipping entity at index %d: missing company_name", idx)
+            if not company_name or company_name.lower() == "none":
                 continue
 
             sentiment = str(entry.get("sentiment", "")).lower().strip()
             if sentiment not in VALID_SENTIMENTS:
-                logger.warning(
-                    "Entity '%s' has invalid sentiment '%s', defaulting to 'neutral'",
-                    company_name,
-                    sentiment,
-                )
                 sentiment = "neutral"
 
             source_type = str(entry.get("source_type", "")).lower().strip()
             if source_type not in VALID_SOURCE_TYPES:
-                logger.warning(
-                    "Entity '%s' has invalid source_type '%s', defaulting to 'unknown'",
-                    company_name,
-                    source_type,
-                )
                 source_type = "unknown"
 
             rationale = str(entry.get("rationale", ""))
@@ -196,8 +241,35 @@ Respond with ONLY the JSON object, no other text."""
                 )
             )
 
-        logger.info("Parsed %d entities from Ollama response", len(entities))
+        logger.info("Parsed %d entities from LLM response", len(entities))
         return entities
+
+    # ------------------------------------------------------------------
+    # Chunking
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _split_into_chunks(text: str, max_chunk_tokens: int) -> List[str]:
+        """Split transcript text into chunks of approximately max_chunk_tokens."""
+        max_chars = max_chunk_tokens * CHARS_PER_TOKEN
+        lines = text.split("\n")
+        chunks = []
+        current_chunk = []
+        current_len = 0
+
+        for line in lines:
+            line_len = len(line) + 1  # +1 for newline
+            if current_len + line_len > max_chars and current_chunk:
+                chunks.append("\n".join(current_chunk))
+                current_chunk = []
+                current_len = 0
+            current_chunk.append(line)
+            current_len += line_len
+
+        if current_chunk:
+            chunks.append("\n".join(current_chunk))
+
+        return chunks
 
     # ------------------------------------------------------------------
     # Public API
@@ -206,59 +278,93 @@ Respond with ONLY the JSON object, no other text."""
     def analyze(self, transcript_text: str) -> AnalysisResult:
         """Analyze transcript text and return structured results.
 
-        Args:
-            transcript_text: The raw transcript session text.
-
-        Returns:
-            AnalysisResult with extracted entities.
-
-        Raises:
-            ConnectionError: If Ollama is not reachable.
-            RuntimeError: On API or parsing errors.
+        For short transcripts: single LLM call.
+        For long transcripts: chunk → analyze each → merge with second LLM call.
         """
-        from datetime import datetime
-
+        model_name = (
+            self._config.groq_model if self._provider == "groq"
+            else self._config.ollama_model
+        )
         logger.info(
-            "Starting analysis with model '%s' (%d chars of transcript)",
-            self._model,
-            len(transcript_text),
+            "Starting analysis with %s/%s (%d chars)",
+            self._provider, model_name, len(transcript_text),
         )
 
-        prompt = self._build_prompt(transcript_text)
-        raw_response = self._call_ollama(prompt)
-        entities = self.parse_response(raw_response)
+        estimated_tokens = len(transcript_text) // CHARS_PER_TOKEN
+
+        # Groq has 128K context — can handle most transcripts in one call
+        # Ollama models typically have 4-8K context
+        context_limit = 100000 if self._provider == "groq" else self._config.max_chunk_tokens
+
+        if estimated_tokens <= context_limit:
+            # Single pass — fits in context
+            entities = self._single_pass(transcript_text)
+        else:
+            # Chunk and merge
+            entities = self._chunk_and_merge(transcript_text)
 
         result = AnalysisResult(
             analyzed_at=datetime.now().isoformat(),
-            model=self._model,
+            model=f"{self._provider}/{model_name}",
             entities=entities,
         )
-        logger.info(
-            "Analysis complete: %d entities extracted", len(entities)
-        )
+        logger.info("Analysis complete: %d entities extracted", len(entities))
         return result
 
+    def _single_pass(self, text: str) -> List[EntityAnalysis]:
+        """Analyze text in a single LLM call."""
+        prompt = self._build_extraction_prompt(text)
+        raw = self._call_llm(prompt)
+        return self.parse_response(raw)
+
+    def _chunk_and_merge(self, text: str) -> List[EntityAnalysis]:
+        """Split text into chunks, analyze each, then consolidate."""
+        chunks = self._split_into_chunks(text, self._config.max_chunk_tokens)
+        logger.info("Splitting transcript into %d chunks for analysis", len(chunks))
+
+        # Pass 1: Analyze each chunk
+        all_entities: List[EntityAnalysis] = []
+        for i, chunk in enumerate(chunks):
+            logger.info("Analyzing chunk %d/%d (%d chars)", i + 1, len(chunks), len(chunk))
+            try:
+                prompt = self._build_extraction_prompt(chunk)
+                raw = self._call_llm(prompt)
+                entities = self.parse_response(raw)
+                all_entities.extend(entities)
+            except Exception as exc:
+                logger.warning("Chunk %d analysis failed: %s", i + 1, exc)
+                continue
+
+        if not all_entities:
+            return []
+
+        # Pass 2: Consolidate all entities with a merge prompt
+        logger.info("Consolidating %d entities from %d chunks", len(all_entities), len(chunks))
+        entities_json = json.dumps(
+            [e.to_dict() for e in all_entities], indent=2
+        )
+
+        try:
+            merge_prompt = self._build_merge_prompt(entities_json)
+            raw_merge = self._call_llm(merge_prompt)
+            merged = self.parse_response(raw_merge)
+            return merged
+        except Exception as exc:
+            logger.warning("Merge pass failed: %s — returning unmerged entities", exc)
+            return all_entities
+
     # ------------------------------------------------------------------
-    # Static helper methods (task 2.2)
+    # Static helper methods
     # ------------------------------------------------------------------
 
     @staticmethod
     def extract_latest_session(transcript_content: str) -> str:
-        """Extract the transcript text from the last complete session block.
-
-        A session block is delimited by "=== SESSION STARTED" and
-        "=== SESSION PAUSED" markers.  Lines that are pure separator
-        markers (e.g. "====") are excluded from the returned text.
-
-        If no complete session pair is found the full content is returned
-        with any marker / separator lines stripped out.
-        """
+        """Extract the transcript text from the last complete session block."""
         started_marker = "=== SESSION STARTED"
         paused_marker = "=== SESSION PAUSED"
 
         lines = transcript_content.splitlines()
 
-        # Find all (start_idx, end_idx) pairs
         pairs: list[tuple[int, int]] = []
         last_start: int | None = None
         for idx, line in enumerate(lines):
@@ -281,13 +387,11 @@ Respond with ONLY the JSON object, no other text."""
 
         if pairs:
             start_idx, end_idx = pairs[-1]
-            # Return lines between start and end markers (exclusive)
             session_lines = [
                 l for l in lines[start_idx + 1 : end_idx] if not _is_marker(l)
             ]
             return "\n".join(session_lines)
 
-        # No complete pair – return everything minus markers
         filtered = [l for l in lines if not _is_marker(l)]
         return "\n".join(filtered)
 
@@ -295,11 +399,7 @@ Respond with ONLY the JSON object, no other text."""
     def generate_analysis_path(
         output_base_dir: str, brand: str, dt: datetime
     ) -> str:
-        """Build the analysis JSON output path and ensure parent dirs exist.
-
-        Returns:
-            ``{output_base_dir}/{brand}/{YYYY-MM-DD}/{brand}_{YYYY-MM-DD}_analysis.json``
-        """
+        """Build the analysis JSON output path."""
         date_str = dt.strftime("%Y-%m-%d")
         filename = f"{brand}_{date_str}_analysis.json"
         path = os.path.join(output_base_dir, brand, date_str, filename)
@@ -308,23 +408,15 @@ Respond with ONLY the JSON object, no other text."""
 
     @staticmethod
     def persist_result(result: AnalysisResult, path: str) -> None:
-        """Serialise *result* as pretty-printed JSON and write it to *path*.
-
-        Parent directories are created automatically if they don't exist.
-        """
+        """Write AnalysisResult as JSON."""
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(result.to_dict(), fh, indent=2)
 
     @staticmethod
     def load_result(path: str) -> Optional[AnalysisResult]:
-        """Load an ``AnalysisResult`` from a JSON file.
-
-        Returns ``None`` when the file does not exist or cannot be parsed.
-        Warnings are logged on errors.
-        """
+        """Load AnalysisResult from JSON file. Returns None on error."""
         if not os.path.isfile(path):
-            logger.warning("Analysis file not found: %s", path)
             return None
         try:
             with open(path, "r", encoding="utf-8") as fh:
@@ -333,3 +425,7 @@ Respond with ONLY the JSON object, no other text."""
         except (json.JSONDecodeError, KeyError, TypeError) as exc:
             logger.warning("Failed to load analysis from %s: %s", path, exc)
             return None
+
+
+# Backward compatibility alias
+OllamaAnalyzer = TranscriptAnalyzer

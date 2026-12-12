@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 import yaml
 
-from models import AppConfig, OllamaConfig, StreamSource
+from models import AppConfig, AnalysisConfig, StreamSource
 
 logger = logging.getLogger(__name__)
 
@@ -273,43 +273,40 @@ class ConfigManager:
             return default
         return val
 
-    def _validate_ollama_config(self, data: dict) -> OllamaConfig:
-        """Validate the 'ollama' section and return an OllamaConfig instance."""
-        section = data.get("ollama", {})
+    def _validate_ollama_config(self, data: dict) -> AnalysisConfig:
+        """Validate the 'analysis' section and return an AnalysisConfig instance."""
+        section = data.get("analysis", data.get("ollama", {}))
         if not isinstance(section, dict):
             logger.warning(
-                "config.yaml: 'ollama' is not a mapping — using defaults"
+                "config.yaml: 'analysis' is not a mapping — using defaults"
             )
-            return OllamaConfig()
+            return AnalysisConfig()
 
-        defaults = OllamaConfig()
+        defaults = AnalysisConfig()
 
-        # model: non-empty string, default "llama3.2"
-        model = section.get("model")
-        if model is None:
-            model = defaults.model
-        elif not isinstance(model, str) or not model.strip():
-            logger.warning(
-                "config.yaml: 'ollama.model' is empty or not a string — using default"
-            )
-            model = defaults.model
+        provider = section.get("provider", defaults.provider)
+        if provider not in ("groq", "ollama"):
+            logger.warning("config.yaml: invalid provider '%s' — using default", provider)
+            provider = defaults.provider
 
-        # endpoint: non-empty string starting with "http", default "http://localhost:11434"
-        endpoint = section.get("endpoint")
-        if endpoint is None:
-            endpoint = defaults.endpoint
-        elif not isinstance(endpoint, str) or not endpoint.strip():
-            logger.warning(
-                "config.yaml: 'ollama.endpoint' is empty or not a string — using default"
-            )
-            endpoint = defaults.endpoint
-        elif not endpoint.strip().startswith("http"):
-            logger.warning(
-                "config.yaml: 'ollama.endpoint' does not start with 'http' — using default"
-            )
-            endpoint = defaults.endpoint
+        groq_api_key = str(section.get("groq_api_key", defaults.groq_api_key)).strip()
+        groq_model = str(section.get("groq_model", defaults.groq_model)).strip() or defaults.groq_model
 
-        return OllamaConfig(model=model, endpoint=endpoint)
+        ollama_model = section.get("ollama_model", section.get("model", defaults.ollama_model))
+        if not isinstance(ollama_model, str) or not ollama_model.strip():
+            ollama_model = defaults.ollama_model
+
+        ollama_endpoint = section.get("ollama_endpoint", section.get("endpoint", defaults.ollama_endpoint))
+        if not isinstance(ollama_endpoint, str) or not ollama_endpoint.strip().startswith("http"):
+            ollama_endpoint = defaults.ollama_endpoint
+
+        return AnalysisConfig(
+            provider=provider,
+            groq_api_key=groq_api_key,
+            groq_model=groq_model,
+            ollama_model=ollama_model,
+            ollama_endpoint=ollama_endpoint,
+        )
 
     def _validate_streams(self, raw: object) -> list[StreamSource]:
         """Validate the streams list, excluding invalid entries with logged warnings."""
@@ -421,9 +418,12 @@ class ConfigManager:
             "output_base_dir": config.output_base_dir,
             "playwright_timeout_seconds": config.playwright_timeout_seconds,
             "playwright_auto_click_play": config.playwright_auto_click_play,
-            "ollama": {
-                "model": config.ollama.model,
-                "endpoint": config.ollama.endpoint,
+            "analysis": {
+                "provider": config.ollama.provider,
+                "groq_api_key": config.ollama.groq_api_key,
+                "groq_model": config.ollama.groq_model,
+                "ollama_model": config.ollama.ollama_model,
+                "ollama_endpoint": config.ollama.ollama_endpoint,
             },
             "streams": [
                 {"id": s.id, "brand": s.brand, "url": s.url}

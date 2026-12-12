@@ -37,10 +37,19 @@ class StreamSource:
 
 
 @dataclass
-class OllamaConfig:
-    """Ollama LLM configuration for transcript analysis."""
-    model: str = "llama3.2"
-    endpoint: str = "http://localhost:11434"
+class AnalysisConfig:
+    """LLM configuration for transcript analysis.
+    
+    Supports two providers:
+    - 'groq': Groq cloud API (fast, free tier, 128K context)
+    - 'ollama': Local Ollama instance (offline, smaller context)
+    """
+    provider: str = "ollama"  # "groq" or "ollama"
+    groq_api_key: str = ""
+    groq_model: str = "llama-3.3-70b-versatile"
+    ollama_model: str = "llama3.2"
+    ollama_endpoint: str = "http://localhost:11434"
+    max_chunk_tokens: int = 3000  # For chunking large transcripts
 
 
 @dataclass
@@ -110,7 +119,7 @@ class AppConfig:
     output_base_dir: str = ""  # Resolved dynamically at runtime
     playwright_timeout_seconds: int = 15
     playwright_auto_click_play: bool = True
-    ollama: OllamaConfig = field(default_factory=OllamaConfig)
+    ollama: AnalysisConfig = field(default_factory=AnalysisConfig)
     streams: list[StreamSource] = field(default_factory=list)
 
     def __post_init__(self):
