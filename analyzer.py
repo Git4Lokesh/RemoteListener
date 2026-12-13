@@ -320,10 +320,10 @@ Respond with ONLY the JSON object, no other text."""
     # ------------------------------------------------------------------
 
     def analyze(self, transcript_text: str) -> AnalysisResult:
-        """Analyze transcript text and return structured results.
+        """Analyze transcript text using always-chunk strategy.
 
-        For short transcripts: single LLM call.
-        For long transcripts: chunk → analyze each → merge with second LLM call.
+        Always chunks for better quality — each chunk gets focused attention.
+        Short transcripts (< 1 chunk) go through a single call.
         """
         model_name = {
             "cerebras": self._config.cerebras_model,
@@ -336,29 +336,15 @@ Respond with ONLY the JSON object, no other text."""
         )
 
         estimated_tokens = len(transcript_text) // CHARS_PER_TOKEN
-        groq_limit = 150000  # Use Groq for transcripts up to 150K tokens
+        chunk_size = self._config.max_chunk_tokens  # 10K default (~1 hour)
 
-        if self._provider in ("groq", "cerebras") and estimated_tokens <= groq_limit:
-            # Short enough for Groq — singl            # Short enough for Groq — singl            # Short enokens, limit %d)", estimated_tokens, groq_limit)
-            entities = self._single_pass(transcript_text)
-        elif self._provider in ("groq", "cerebras") and estimated_tokens > groq_limit:
-            # Too large for Groq free tier — fall back to Ollama with chunking
-            logger.info(
-                "Transcript too large for Groq (%d tokens > %d). "
-                "Falling back to Ollama with chunking.",
-                estimated_tokens, groq_limit,
-            )
-            original_provider = self._provider
-            self._provider = "ollama"
-            entities = self._chunk_and_merge(transcript_text)
-            self._provider = original_provider
-        elif estimated_tokens <= self._config.max_chunk_tokens:
-            # Ollama provider — small enough for single pass
-            logger.info("Using Ollama single pass (%d tokens)", estimated_tokens)
+        if estimated_tokens <= chunk_size:
+            # Short transcript — single call is fine
+            logger.info("Single pass (%d tokens, under chunk size %d)", estimated_tokens, chunk_size)
             entities = self._single_pass(transcript_text)
         else:
-            # Ollama provider — chunk and merge
-            logger.info("Using Ollama chunking (%d tokens, %d per chunk)", estimated_tokens, self._config.max_chunk_tokens)
+            # Always chunk for quality, regardless of provider
+            logger.info("Chunking (%d tokens into ~%d-token chunks)", estimated_tokens, chunk_size)
             entities = self._chunk_and_merge(transcript_text)
 
         result = AnalysisResult(

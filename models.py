@@ -46,7 +46,7 @@ class AnalysisConfig:
     """
     provider: str = "cerebras"  # "cerebras", "groq", or "ollama"
     cerebras_api_key: str = ""
-    cerebras_model: str = "qwen-3.8-27b"
+    cerebras_model: str = "gpt-oss-120b"
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
     ollama_model: str = "llama3.2"
