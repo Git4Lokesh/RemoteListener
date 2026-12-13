@@ -125,6 +125,7 @@ Respond with ONLY the JSON object, no other text."""
             "model": self._config.groq_model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.1,
+            "max_completion_tokens": 4096,
             "response_format": {"type": "json_object"},
         }
 
