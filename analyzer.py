@@ -108,9 +108,52 @@ Respond with ONLY the JSON object, no other text."""
 
     def _call_llm(self, prompt: str) -> str:
         """Route to the configured LLM provider."""
+        if self._provider == "cerebras":
+            return self._call_cerebras(prompt)
         if self._provider == "groq":
             return self._call_groq(prompt)
         return self._call_ollama(prompt)
+
+
+    def _call_cerebras(self, prompt: str) -> str:
+        """Call Cerebras cloud API (OpenAI-compatible)."""
+        import httpx
+
+        url = "https://api.cerebras.ai/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self._config.cerebras_api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self._config.cerebras_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.1,
+            "max_completion_tokens": 8192,
+            "response_format": {"type": "json_object"},
+        }
+
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
+            ) as client:
+                response = client.post(url, json=payload, headers=headers)
+                response.raise_for_status()
+                data = response.json()
+                return data["choices"][0]["message"]["content"]
+        except httpx.ConnectError as exc:
+            raise ConnectionError(
+                "Cannot connect to Cerebras API. Check your internet connection."
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise ConnectionError("Cerebras API request timed out.") from exc
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 401:
+                raise ConnectionError(
+                    "Invalid Cerebras API key. Check config.yaml analysis.cerebras_api_key"
+                ) from exc
+            raise RuntimeError(
+                f"Cerebras API error ({exc.response.status_code}): {exc.response.text[:200]}"
+            ) from exc
 
     def _call_groq(self, prompt: str) -> str:
         """Call Groq cloud API."""
@@ -282,10 +325,11 @@ Respond with ONLY the JSON object, no other text."""
         For short transcripts: single LLM call.
         For long transcripts: chunk → analyze each → merge with second LLM call.
         """
-        model_name = (
-            self._config.groq_model if self._provider == "groq"
-            else self._config.ollama_model
-        )
+        model_name = {
+            "cerebras": self._config.cerebras_model,
+            "groq": self._config.groq_model,
+            "ollama": self._config.ollama_model,
+        }.get(self._provider, self._config.ollama_model)
         logger.info(
             "Starting analysis with %s/%s (%d chars)",
             self._provider, model_name, len(transcript_text),
@@ -294,10 +338,10 @@ Respond with ONLY the JSON object, no other text."""
         estimated_tokens = len(transcript_text) // CHARS_PER_TOKEN
         groq_limit = 150000  # Use Groq for transcripts up to 150K tokens
 
-        if self._provider == "groq" and estimated_tokens <= groq_limit:
+        if self._provider in ("groq", "cerebras") and estimated_tokens <= groq_limit:
             # Short enough for Groq — singl            # Short enough for Groq — singl            # Short enokens, limit %d)", estimated_tokens, groq_limit)
             entities = self._single_pass(transcript_text)
-        elif self._provider == "groq" and estimated_tokens > groq_limit:
+        elif self._provider in ("groq", "cerebras") and estimated_tokens > groq_limit:
             # Too large for Groq free tier — fall back to Ollama with chunking
             logger.info(
                 "Transcript too large for Groq (%d tokens > %d). "

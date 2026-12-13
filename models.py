@@ -44,7 +44,9 @@ class AnalysisConfig:
     - 'groq': Groq cloud API (fast, free tier, 128K context)
     - 'ollama': Local Ollama instance (offline, smaller context)
     """
-    provider: str = "ollama"  # "groq" or "ollama"
+    provider: str = "cerebras"  # "cerebras", "groq", or "ollama"
+    cerebras_api_key: str = ""
+    cerebras_model: str = "qwen-3.8-27b"
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
     ollama_model: str = "llama3.2"
