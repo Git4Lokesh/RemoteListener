@@ -285,7 +285,7 @@ class ConfigManager:
         defaults = AnalysisConfig()
 
         provider = section.get("provider", defaults.provider)
-        if provider not in ("groq", "ollama"):
+        if provider not in ("cerebras", "groq", "ollama"):
             logger.warning("config.yaml: invalid provider '%s' — using default", provider)
             provider = defaults.provider
 
@@ -300,8 +300,13 @@ class ConfigManager:
         if not isinstance(ollama_endpoint, str) or not ollama_endpoint.strip().startswith("http"):
             ollama_endpoint = defaults.ollama_endpoint
 
+        cerebras_api_key = str(section.get("cerebras_api_key", defaults.cerebras_api_key)).strip()
+        cerebras_model = str(section.get("cerebras_model", defaults.cerebras_model)).strip() or defaults.cerebras_model
+
         return AnalysisConfig(
             provider=provider,
+            cerebras_api_key=cerebras_api_key,
+            cerebras_model=cerebras_model,
             groq_api_key=groq_api_key,
             groq_model=groq_model,
             ollama_model=ollama_model,
@@ -420,6 +425,8 @@ class ConfigManager:
             "playwright_auto_click_play": config.playwright_auto_click_play,
             "analysis": {
                 "provider": config.ollama.provider,
+                "cerebras_api_key": config.ollama.cerebras_api_key,
+                "cerebras_model": config.ollama.cerebras_model,
                 "groq_api_key": config.ollama.groq_api_key,
                 "groq_model": config.ollama.groq_model,
                 "ollama_model": config.ollama.ollama_model,
